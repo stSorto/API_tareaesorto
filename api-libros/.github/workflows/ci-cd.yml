@@ -1,0 +1,80 @@
+name: CI/CD - API Libros
+
+# Se ejecuta automáticamente en cada push o pull request hacia la rama principal
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # -----------------------------------------------------------------
+  # Job 1: Integración continua -> instala dependencias y corre pruebas
+  # -----------------------------------------------------------------
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    # Base de datos PostgreSQL de prueba, disponible solo durante el workflow
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: api_libros_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U test_user"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - name: Descargar código del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Verificar sintaxis del proyecto
+        run: node --check server.js
+
+      - name: Ejecutar pruebas automatizadas
+        run: npm test
+        env:
+          NODE_ENV: test
+          PGHOST: localhost
+          PGPORT: 5432
+          PGUSER: test_user
+          PGPASSWORD: test_password
+          PGDATABASE: api_libros_test
+          PG_SSL: 'false'
+
+  # -----------------------------------------------------------------
+  # Job 2: Despliegue continuo -> solo si build-and-test fue exitoso
+  # y el push fue directamente a main (no en pull requests)
+  # -----------------------------------------------------------------
+  deploy:
+    needs: build-and-test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Disparar despliegue en Render
+        # RENDER_DEPLOY_HOOK_URL debe configurarse como "Secret" en
+        # GitHub: Settings > Secrets and variables > Actions.
+        # Se obtiene desde Render: Service > Settings > Deploy Hook.
+        run: |
+          if [ -z "${{ secrets.RENDER_DEPLOY_HOOK_URL }}" ]; then
+            echo "RENDER_DEPLOY_HOOK_URL no configurado. Omitiendo despliegue automático."
+            exit 0
+          fi
+          curl -f -s -X POST "${{ secrets.RENDER_DEPLOY_HOOK_URL }}"
+          echo "Despliegue disparado correctamente en Render."
